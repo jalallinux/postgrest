@@ -1,32 +1,63 @@
 schema: spec-driven
 
-# Project context (optional)
-# This is shown to AI when creating artifacts.
-# Add your tech stack, conventions, style guides, domain knowledge, etc.
-# Example:
-#   context: |
-#     Tech stack: TypeScript, React, Node.js
-#     We use conventional commits
-#     Domain: e-commerce platform
+context: |
+  Project: PostgREST-backed REST API. No application server — PostgreSQL IS the backend.
 
-# Per-artifact rules (optional)
-# Add custom rules for specific artifacts.
-# Example:
-#   rules:
-#     proposal:
-#       - Keep proposals under 500 words
-#       - Always include a "Non-goals" section
-#     tasks:
-#       - Break tasks into chunks of max 2 hours
+  Stack:
+  - PostgreSQL, PostgREST, Swagger UI, Docker Compose
+  - No ORM, no app framework. All logic lives in SQL.
 
-# Per-operation guidance (optional)
-# Add advisory guidance for how apply and archive work should be conducted.
-# This is separate from artifact rules above.
-# Example:
-#   operations:
-#     apply:
-#       guidance:
-#         - Keep test summaries concise
-#     archive:
-#       guidance:
-#         - Summarize the archive outcome before finishing
+  Layout:
+  - docker-compose.yml  — long-running: db, postgrest, swagger. One-shot (profile "tools"): migrate, db-secrets, swagger-docs
+  - migrations/V<NNN>__*.sql — Flyway chain; the ONLY source of database structure
+  - docs/swagger-description.md — becomes `COMMENT ON SCHEMA public`, drives the Swagger description
+  - Makefile            — up / down / restart / migrate / migration-info / migration-validate / secrets / docs / logs / ps / clean
+  - .env                — all config; git-ignored. `.env.example` is the tracked template
+
+  Ownership model:
+  - migrations/  = versioned database structure (Flyway, pinned 13.2.0-alpine)
+  - db-secrets   = environment secrets (authenticator password, JWT secret)
+  - swagger-docs = editable API documentation
+  - PostgREST    = least-privileged runtime
+
+  Auth model:
+  - PostgREST connects as `authenticator`, then switches role per JWT.
+  - Roles: anon (no JWT), app_user, app_admin.
+  - JWT HS256, secret = PGRST_JWT_SECRET, claims: sub (user UUID), role, iat, exp.
+  - Sensitive user data lives in the private `auth` schema, never exposed.
+  - Auth endpoints are RPC: POST /rpc/signup, POST /rpc/login.
+
+  Conventions:
+  - Authorization = GRANT + Row Level Security policies. Never enforced client-side.
+  - `public.current_user_id()` reads `sub` from the JWT; use it inside RLS policies.
+  - Schema changes are new migrations: `migrations/V<NNN>__snake_case.sql`, next free number.
+  - Applied migrations are immutable — never edit one, fix forward with a higher version.
+  - Do NOT wrap migrations in IF NOT EXISTS / CREATE OR REPLACE to tolerate unknown state; a
+    conflict must fail loudly. See migrations/README.md for the two justified exceptions.
+  - Never put a secret in a migration. Roles are created without passwords; `make secrets` supplies them.
+  - Never `COMMENT ON SCHEMA public` in a migration — swagger-docs owns that comment.
+  - `make up` stops the API before migrating; a failed migration leaves PostgREST down by design.
+  - SQL comments are written in Persian, with a banner header block per file. Match that style.
+  - Identifiers, table/column names, and code stay English.
+  - Conventional commits.
+
+rules:
+  proposal:
+    - State which migration version(s) the change adds, and whether a volume reset is required.
+    - Always include a "Non-goals" section.
+  design:
+    - Prefer a DB-level solution (view, function, RLS policy, GRANT) over anything outside PostgreSQL.
+    - Call out the exposed PostgREST surface: table, view, or /rpc/ endpoint.
+  tasks:
+    - Break tasks into chunks of max 2 hours.
+    - Final task is always verification via a real HTTP call against the PostgREST port.
+
+operations:
+  apply:
+    guidance:
+      - Verify with `make up` (applies pending migrations), or `make clean && make up` for a full rebuild.
+      - Test authorization both ways — the allowed case AND the denied cross-user case.
+      - Update docs/swagger-description.md when the API surface changes, then run `make docs`.
+  archive:
+    guidance:
+      - Summarize the archive outcome before finishing.
