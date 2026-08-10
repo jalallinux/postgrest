@@ -2,18 +2,130 @@ services:
   db:
     image: postgres:${POSTGRES_VERSION}
     restart: unless-stopped
-    env_file:
-      - .env
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
     ports:
       - "${POSTGRES_PORT}:5432"
     volumes:
       - postgres_data:/var/lib/postgresql
-      - ./initdb:/docker-entrypoint-initdb.d:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
       interval: 5s
       timeout: 5s
       retries: 10
+
+  # ---------------------------------------------------------------------------
+  # migrate — one-shot
+  #
+  # Flyway، مرجع نهایی ساختار دیتابیس.
+  #
+  # هویت migration با هویت runtime تفاوت دارد:
+  #
+  #   Flyway     -> POSTGRES_USER   (DDL, CREATE ROLE)
+  #   PostgREST  -> authenticator   (کمترین سطح دسترسی)
+  #
+  # profile باعث می‌شود این سرویس با `docker compose up` بالا نیاید،
+  # ولی `docker compose run --rm migrate` همچنان کار کند.
+  # ---------------------------------------------------------------------------
+
+  migrate:
+    image: flyway/flyway:${FLYWAY_VERSION}
+    profiles: ["tools"]
+    restart: "no"
+    environment:
+      FLYWAY_URL: "jdbc:postgresql://db:5432/${POSTGRES_DB}"
+      FLYWAY_USER: ${POSTGRES_USER}
+      FLYWAY_PASSWORD: ${POSTGRES_PASSWORD}
+      FLYWAY_LOCATIONS: filesystem:/flyway/sql
+      FLYWAY_CONNECT_RETRIES: "10"
+      FLYWAY_BASELINE_ON_MIGRATE: "false"
+      FLYWAY_VALIDATE_ON_MIGRATE: "true"
+      FLYWAY_CLEAN_DISABLED: "true"
+    command: ["migrate"]
+    volumes:
+      - ./migrations:/flyway/sql:ro
+    depends_on:
+      db:
+        condition: service_healthy
+
+  # ---------------------------------------------------------------------------
+  # db-secrets — one-shot
+  #
+  # مقادیر حساس environment را بعد از migration روی دیتابیس اعمال می‌کند.
+  #
+  #   ALTER ROLE authenticator PASSWORD ...
+  #   auth.jwt_config  <- PGRST_JWT_SECRET
+  #
+  # این سرویس idempotent است و مسیر rotation کردن secret هم هست:
+  #
+  #   ویرایش .env  ->  make secrets  ->  restart postgrest
+  #
+  # هیچ secretی داخل migration یا SQL کامیت‌شده قرار نمی‌گیرد.
+  # ---------------------------------------------------------------------------
+
+  db-secrets:
+    image: postgres:${POSTGRES_VERSION}
+    profiles: ["tools"]
+    restart: "no"
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      PGHOST: db
+      PGPORT: 5432
+      PGDATABASE: ${POSTGRES_DB}
+      PGUSER: ${POSTGRES_USER}
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+      AUTHENTICATOR_PASSWORD: ${POSTGREST_AUTHENTICATOR_PASSWORD}
+      JWT_SECRET: ${PGRST_JWT_SECRET}
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        if [ -z "$$AUTHENTICATOR_PASSWORD" ]; then
+          echo "ERROR: POSTGREST_AUTHENTICATOR_PASSWORD is not set"
+          exit 1
+        fi
+
+        if [ -z "$$JWT_SECRET" ]; then
+          echo "ERROR: PGRST_JWT_SECRET is not set"
+          exit 1
+        fi
+
+        # مقدار placeholder فایل .env.example نباید به صورت واقعی استفاده شود.
+        if [ "$$AUTHENTICATOR_PASSWORD" = "CHANGE_ME" ]; then
+          echo "ERROR: POSTGREST_AUTHENTICATOR_PASSWORD is still the placeholder value"
+          exit 1
+        fi
+
+        if [ "$$JWT_SECRET" = "CHANGE_ME" ]; then
+          echo "ERROR: PGRST_JWT_SECRET is still the placeholder value"
+          exit 1
+        fi
+
+        # auth.sign_jwt هم همین محدودیت را دارد؛ بهتر است زودتر و
+        # با پیام واضح‌تر شکست بخورد تا بعداً موقع login.
+        if [ "$${#JWT_SECRET}" -lt 32 ]; then
+          echo "ERROR: PGRST_JWT_SECRET must be at least 32 characters"
+          exit 1
+        fi
+
+        psql \
+          -v ON_ERROR_STOP=1 \
+          --set=authenticator_password="$$AUTHENTICATOR_PASSWORD" \
+          --set=jwt_secret="$$JWT_SECRET" \
+          <<'SQL'
+        ALTER ROLE authenticator PASSWORD :'authenticator_password';
+
+        INSERT INTO auth.jwt_config (id, secret)
+        VALUES (true, :'jwt_secret')
+        ON CONFLICT (id) DO UPDATE
+        SET secret = EXCLUDED.secret;
+
+        NOTIFY pgrst, 'reload schema';
+        SQL
 
   postgrest:
     image: postgrest/postgrest:${POSTGREST_VERSION}
@@ -34,6 +146,7 @@ services:
 
   swagger-docs:
     image: postgres:${POSTGRES_VERSION}
+    profiles: ["tools"]
     restart: "no"
     depends_on:
       db:
@@ -74,8 +187,7 @@ services:
       - "${SWAGGER_PORT}:8080"
     depends_on:
       - postgrest
-      - swagger-docs
-    
+
 
 volumes:
   postgres_data:

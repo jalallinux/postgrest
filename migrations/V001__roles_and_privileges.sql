@@ -1,5 +1,5 @@
 -- ============================================================================
--- init.db.sql
+-- V001__roles_and_privileges.sql
 --
 -- راه‌اندازی اولیه نقش‌ها و دسترسی‌های PostgreSQL برای PostgREST
 --
@@ -25,29 +25,15 @@
 --
 -- نکته:
 -- authenticator خودش نباید دسترسی مستقیم به جداول برنامه داشته باشد.
+--
+-- نکته امنیتی:
+-- هیچ password ای داخل این فایل قرار نمی‌گیرد.
+-- مقدار password نقش authenticator توسط سرویس یک‌بارمصرف db-secrets
+-- و از روی environment اعمال می‌شود.
 -- ============================================================================
 
 -- ============================================================================
--- 1. خواندن پسورد authenticator از Environment
--- ============================================================================
---
--- این مقدار باید در Environment کانتینر PostgreSQL وجود داشته باشد:
---
--- POSTGREST_AUTHENTICATOR_PASSWORD=...
---
--- دستور \getenv مربوط به psql است و مقدار Environment Variable را
--- داخل متغیر psql با نام authenticator_password قرار می‌دهد.
--- ============================================================================
-
-\getenv authenticator_password POSTGREST_AUTHENTICATOR_PASSWORD
-\if :{?authenticator_password}
-\else
-    \echo 'ERROR: POSTGREST_AUTHENTICATOR_PASSWORD is not set'
-    \quit
-\endif
-
--- ============================================================================
--- 2. ساخت role اصلی PostgREST: authenticator
+-- 1. ساخت role اصلی PostgREST: authenticator
 -- ============================================================================
 --
 -- PostgREST فقط با این کاربر به PostgreSQL متصل می‌شود.
@@ -60,23 +46,15 @@
 --   authenticator دسترسی roleهای زیرمجموعه را به صورت خودکار به ارث نمی‌برد.
 --   PostgREST باید برای هر request صراحتاً SET ROLE انجام دهد.
 --
--- به دلیل اینکه PostgreSQL برای CREATE ROLE عبارت IF NOT EXISTS ندارد،
--- ابتدا وجود role بررسی می‌شود.
+-- بدون password ساخته می‌شود.
+-- تا زمانی که db-secrets اجرا نشده باشد این نقش نمی‌تواند login کند،
+-- و این دقیقاً رفتار موردنظر ما است (fail-closed).
 -- ============================================================================
 
-SELECT format(
-    'CREATE ROLE authenticator LOGIN NOINHERIT PASSWORD %L',
-    :'authenticator_password'
-)
-WHERE NOT EXISTS (
-    SELECT 1
-    FROM pg_catalog.pg_roles
-    WHERE rolname = 'authenticator'
-)
-\gexec
+CREATE ROLE authenticator LOGIN NOINHERIT;
 
 -- ============================================================================
--- 3. ساخت role کاربران ناشناس
+-- 2. ساخت role کاربران ناشناس
 -- ============================================================================
 --
 -- anon نماینده درخواست‌هایی است که JWT ندارند.
@@ -87,16 +65,10 @@ WHERE NOT EXISTS (
 -- این role معمولاً فقط دسترسی به اطلاعات public دارد.
 -- ============================================================================
 
-SELECT 'CREATE ROLE anon NOLOGIN'
-WHERE NOT EXISTS (
-    SELECT 1
-    FROM pg_catalog.pg_roles
-    WHERE rolname = 'anon'
-)
-\gexec
+CREATE ROLE anon NOLOGIN;
 
 -- ============================================================================
--- 4. ساخت role کاربران لاگین‌شده
+-- 3. ساخت role کاربران لاگین‌شده
 -- ============================================================================
 --
 -- تمام کاربران عادی برنامه از این PostgreSQL role استفاده می‌کنند.
@@ -113,16 +85,10 @@ WHERE NOT EXISTS (
 -- سپس برای محدود کردن داده هر کاربر از PostgreSQL RLS استفاده خواهیم کرد.
 -- ============================================================================
 
-SELECT 'CREATE ROLE app_user NOLOGIN'
-WHERE NOT EXISTS (
-    SELECT 1
-    FROM pg_catalog.pg_roles
-    WHERE rolname = 'app_user'
-)
-\gexec
+CREATE ROLE app_user NOLOGIN;
 
 -- ============================================================================
--- 5. ساخت role مدیر سیستم
+-- 4. ساخت role مدیر سیستم
 -- ============================================================================
 --
 -- app_admin برای کاربرانی است که از سمت application مدیر محسوب می‌شوند.
@@ -133,16 +99,10 @@ WHERE NOT EXISTS (
 -- این role نیز NOLOGIN است و فقط از طریق authenticator قابل استفاده خواهد بود.
 -- ============================================================================
 
-SELECT 'CREATE ROLE app_admin NOLOGIN'
-WHERE NOT EXISTS (
-    SELECT 1
-    FROM pg_catalog.pg_roles
-    WHERE rolname = 'app_admin'
-)
-\gexec
+CREATE ROLE app_admin NOLOGIN;
 
 -- ============================================================================
--- 6. اجازه تغییر role به authenticator
+-- 5. اجازه تغییر role به authenticator
 -- ============================================================================
 --
 -- PostgREST بعد از بررسی JWT چیزی مشابه این انجام می‌دهد:
@@ -160,7 +120,7 @@ GRANT app_user TO authenticator;
 GRANT app_admin TO authenticator;
 
 -- ============================================================================
--- 7. جلوگیری از دسترسی پیش‌فرض PUBLIC
+-- 6. جلوگیری از دسترسی پیش‌فرض PUBLIC
 -- ============================================================================
 --
 -- در PostgreSQL نقش مجازی PUBLIC شامل تمام کاربران دیتابیس می‌شود.
@@ -175,7 +135,7 @@ GRANT app_admin TO authenticator;
 REVOKE ALL ON SCHEMA public FROM PUBLIC;
 
 -- ============================================================================
--- 8. اجازه استفاده از schema public
+-- 7. اجازه استفاده از schema public
 -- ============================================================================
 --
 -- USAGE اجازه می‌دهد role بتواند objectهای داخل schema را resolve کند.
@@ -191,7 +151,7 @@ GRANT USAGE ON SCHEMA public TO app_user;
 GRANT USAGE ON SCHEMA public TO app_admin;
 
 -- ============================================================================
--- 9. تنظیم دسترسی جداول موجود
+-- 8. تنظیم دسترسی جداول موجود
 -- ============================================================================
 --
 -- در این مرحله:
@@ -217,7 +177,7 @@ SELECT, INSERT,
 UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO app_admin;
 
 -- ============================================================================
--- 10. Sequenceها
+-- 9. Sequenceها
 -- ============================================================================
 --
 -- ستون‌های Identity / Serial ممکن است از sequence استفاده کنند.
@@ -233,7 +193,7 @@ REVOKE ALL ON ALL SEQUENCES IN SCHEMA public FROM app_user;
 GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO app_admin;
 
 -- ============================================================================
--- 11. Functionها
+-- 10. Functionها
 -- ============================================================================
 --
 -- PostgreSQL به صورت پیش‌فرض ممکن است EXECUTE روی functionهای جدید را
@@ -245,11 +205,11 @@ GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO app_admin;
 REVOKE EXECUTE ON ALL FUNCTIONS IN SCHEMA public FROM PUBLIC;
 
 -- ============================================================================
--- 12. Default Privileges برای جدول‌های آینده
+-- 11. Default Privileges برای جدول‌های آینده
 -- ============================================================================
 --
 -- ALTER DEFAULT PRIVILEGES روی objectهایی اثر می‌گذارد که بعداً توسط
--- role اجراکننده این فایل (معمولاً POSTGRES_USER) ساخته شوند.
+-- role اجراکننده این migration (یعنی POSTGRES_USER) ساخته شوند.
 --
 -- هدف:
 -- هیچ جدول جدیدی تصادفاً برای anon یا app_user قابل دسترسی نباشد.
@@ -273,7 +233,7 @@ SELECT, INSERT,
 UPDATE, DELETE ON TABLES TO app_admin;
 
 -- ============================================================================
--- 13. Default Privileges برای Sequenceهای آینده
+-- 12. Default Privileges برای Sequenceهای آینده
 -- ============================================================================
 
 ALTER DEFAULT PRIVILEGES IN SCHEMA public
@@ -293,7 +253,7 @@ GRANT USAGE,
 SELECT ON SEQUENCES TO app_admin;
 
 -- ============================================================================
--- 14. Default Privileges برای Functionهای آینده
+-- 13. Default Privileges برای Functionهای آینده
 -- ============================================================================
 --
 -- هیچ function جدیدی نباید به صورت پیش‌فرض از API قابل اجرا باشد.
@@ -322,7 +282,7 @@ GRANT
 EXECUTE ON FUNCTIONS TO app_admin;
 
 -- ============================================================================
--- 15. تابع کمکی برای گرفتن شناسه کاربر از JWT
+-- 14. تابع کمکی برای گرفتن شناسه کاربر از JWT
 -- ============================================================================
 --
 -- PostgREST اطلاعات JWT را در request.jwt.claims قرار می‌دهد.
@@ -341,9 +301,13 @@ EXECUTE ON FUNCTIONS TO app_admin;
 --     user_id = public.current_user_id()
 --
 -- به جای اینکه expression مربوط به JWT را همه‌جا تکرار کنیم.
+--
+-- توجه:
+-- این تابع باید قبل از V004 وجود داشته باشد، چون جدول todos هم به عنوان
+-- DEFAULT ستون و هم داخل policyها از آن استفاده می‌کند.
 -- ============================================================================
 
-CREATE OR REPLACE FUNCTION public.current_user_id()
+CREATE FUNCTION public.current_user_id()
 RETURNS uuid
 LANGUAGE sql
 STABLE
@@ -355,7 +319,7 @@ AS $$
 $$;
 
 -- ============================================================================
--- 16. محدود کردن دسترسی function کمکی
+-- 15. محدود کردن دسترسی function کمکی
 -- ============================================================================
 --
 -- این function برای بررسی هویت درخواست استفاده می‌شود.
@@ -371,7 +335,7 @@ app_user,
 app_admin;
 
 -- ============================================================================
--- 17. تابع کمکی برای خواندن role فعلی JWT
+-- 16. تابع کمکی برای خواندن role فعلی JWT
 -- ============================================================================
 --
 -- این تابع صرفاً claim مربوط به role را از JWT برمی‌گرداند.
@@ -386,7 +350,7 @@ app_admin;
 -- و نباید صرفاً به مقدار یک رشته داخل JWT تکیه کرد.
 -- ============================================================================
 
-CREATE OR REPLACE FUNCTION public.current_jwt_role()
+CREATE FUNCTION public.current_jwt_role()
 RETURNS text
 LANGUAGE sql
 STABLE
@@ -401,39 +365,3 @@ GRANT
 EXECUTE ON FUNCTION public.current_jwt_role () TO anon,
 app_user,
 app_admin;
-
--- ============================================================================
--- پایان initialization
--- ============================================================================
---
--- بعد از اجرای این فایل معماری امنیتی ما به شکل زیر خواهد بود:
---
---
---                         PostgREST
---                             │
---                             │ login
---                             ▼
---                       authenticator
---                             │
---                    JWT / بدون JWT
---                             │
---             ┌───────────────┼───────────────┐
---             │               │               │
---             ▼               ▼               ▼
---            anon          app_user        app_admin
---             │               │               │
---             └──────────── PostgreSQL ───────┘
---                             │
---                         GRANT / RLS
---
---
--- قدم بعدی:
---
--- 1. ساخت جدول users
--- 2. ساخت یک جدول نمونه مثل todos
--- 3. فعال کردن Row Level Security
--- 4. تعریف policy برای app_user
--- 5. تنظیم JWT در PostgREST
--- 6. تست anonymous / authenticated / admin request
---
--- ============================================================================

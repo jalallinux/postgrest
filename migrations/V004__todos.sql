@@ -1,5 +1,5 @@
 -- ============================================================================
--- 03-todos.sql
+-- V004__todos.sql
 --
 -- جدول نمونه Todo برای تست Authorization با:
 --
@@ -28,7 +28,7 @@
 --   "role": "app_user"
 -- }
 --
--- تابع public.current_user_id() که در 01-init.sql ساخته شد،
+-- تابع public.current_user_id() که در V001 ساخته شد،
 -- مقدار sub را از JWT استخراج می‌کند.
 -- ============================================================================
 
@@ -36,7 +36,7 @@
 -- 1. ساخت جدول todos
 -- ============================================================================
 
-CREATE TABLE IF NOT EXISTS public.todos (
+CREATE TABLE public.todos (
 
 -- شناسه Todo
 id uuid PRIMARY KEY DEFAULT extensions.gen_random_uuid (),
@@ -75,26 +75,11 @@ CONSTRAINT todos_title_not_empty
 -- هر Todo حتماً باید متعلق به یک User واقعی باشد.
 -- ============================================================================
 
-DO $$
-BEGIN
-
-    IF NOT EXISTS (
-        SELECT 1
-        FROM pg_constraint
-        WHERE conname = 'todos_user_id_fkey'
-          AND conrelid = 'public.todos'::regclass
-    ) THEN
-
-        ALTER TABLE public.todos
-        ADD CONSTRAINT todos_user_id_fkey
-        FOREIGN KEY (user_id)
-        REFERENCES auth.users(id)
-        ON DELETE CASCADE;
-
-    END IF;
-
-END;
-$$;
+ALTER TABLE public.todos
+ADD CONSTRAINT todos_user_id_fkey
+FOREIGN KEY (user_id)
+REFERENCES auth.users(id)
+ON DELETE CASCADE;
 
 -- ============================================================================
 -- 3. Index
@@ -105,13 +90,13 @@ $$;
 -- بنابراین index روی user_id مهم است.
 -- ============================================================================
 
-CREATE INDEX IF NOT EXISTS todos_user_id_idx ON public.todos (user_id);
+CREATE INDEX todos_user_id_idx ON public.todos (user_id);
 
 -- برای queryهایی مثل:
 --
 -- GET /todos?completed=eq.false
 
-CREATE INDEX IF NOT EXISTS todos_user_completed_idx ON public.todos (user_id, completed);
+CREATE INDEX todos_user_completed_idx ON public.todos (user_id, completed);
 
 -- ============================================================================
 -- 4. updated_at trigger
@@ -120,7 +105,7 @@ CREATE INDEX IF NOT EXISTS todos_user_completed_idx ON public.todos (user_id, co
 -- هر بار Todo تغییر کند updated_at خودکار تغییر می‌کند.
 -- ============================================================================
 
-CREATE OR REPLACE FUNCTION public.set_updated_at()
+CREATE FUNCTION public.set_updated_at()
 RETURNS trigger
 LANGUAGE plpgsql
 SET search_path = pg_catalog
@@ -135,8 +120,6 @@ END;
 $$;
 
 REVOKE ALL ON FUNCTION public.set_updated_at () FROM PUBLIC;
-
-DROP TRIGGER IF EXISTS todos_set_updated_at ON public.todos;
 
 CREATE TRIGGER todos_set_updated_at
 BEFORE UPDATE
@@ -204,8 +187,6 @@ ALTER TABLE public.todos FORCE ROW LEVEL SECURITY;
 -- todos.user_id == JWT.sub
 -- ============================================================================
 
-DROP POLICY IF EXISTS todos_select_own ON public.todos;
-
 CREATE POLICY todos_select_own ON public.todos FOR
 SELECT TO app_user USING (
         user_id = public.current_user_id ()
@@ -219,8 +200,6 @@ SELECT TO app_user USING (
 --
 -- user_id باید برابر JWT.sub باشد.
 -- ============================================================================
-
-DROP POLICY IF EXISTS todos_insert_own ON public.todos;
 
 CREATE POLICY todos_insert_own ON public.todos FOR INSERT TO app_user
 WITH
@@ -242,8 +221,6 @@ WITH
 -- به user دیگری تغییر داده شود.
 -- ============================================================================
 
-DROP POLICY IF EXISTS todos_update_own ON public.todos;
-
 CREATE POLICY todos_update_own ON public.todos
 FOR UPDATE
     TO app_user USING (
@@ -255,8 +232,6 @@ WITH CHECK ( user_id = public.current_user_id () );
 -- ============================================================================
 -- 13. Policy مربوط به DELETE
 -- ============================================================================
-
-DROP POLICY IF EXISTS todos_delete_own ON public.todos;
 
 CREATE POLICY todos_delete_own ON public.todos FOR DELETE TO app_user USING (
     user_id = public.current_user_id ()
@@ -271,17 +246,9 @@ CREATE POLICY todos_delete_own ON public.todos FOR DELETE TO app_user USING (
 -- true یعنی هیچ محدودیت Row-level برای این role وجود ندارد.
 -- ============================================================================
 
-DROP POLICY IF EXISTS todos_admin_all ON public.todos;
-
 CREATE POLICY todos_admin_all ON public.todos FOR ALL TO app_admin USING (true)
 WITH
     CHECK (true);
-
--- ============================================================================
--- 15. reload کردن Schema Cache
--- ============================================================================
-
-NOTIFY pgrst, 'reload schema';
 
 -- ============================================================================
 -- نتیجه
