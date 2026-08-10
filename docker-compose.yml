@@ -32,6 +32,39 @@ services:
       db:
         condition: service_healthy
 
+  swagger-docs:
+    image: postgres:${POSTGRES_VERSION}
+    restart: "no"
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      PGHOST: db
+      PGPORT: 5432
+      PGDATABASE: ${POSTGRES_DB}
+      PGUSER: ${POSTGRES_USER}
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+    volumes:
+      - ./docs:/docs:ro
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        test -f /docs/swagger-description.md || {
+          echo "ERROR: swagger-description.md not found"
+          exit 1
+        }
+
+        DESCRIPTION="$$(cat /docs/swagger-description.md)"
+
+        psql \
+          -v ON_ERROR_STOP=1 \
+          --set=description="$$DESCRIPTION" \
+          <<'SQL'
+        COMMENT ON SCHEMA public IS :'description';
+        NOTIFY pgrst, 'reload schema';
+        SQL
+
   swagger:
     image: swaggerapi/swagger-ui:${SWAGGER_VERSION}
     restart: unless-stopped
@@ -41,6 +74,8 @@ services:
       - "${SWAGGER_PORT}:8080"
     depends_on:
       - postgrest
+      - swagger-docs
+    
 
 volumes:
   postgres_data:
