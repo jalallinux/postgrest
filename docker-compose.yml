@@ -1,0 +1,44 @@
+services:
+  db:
+    image: postgres:${POSTGRES_VERSION}
+    restart: unless-stopped
+    env_file:
+      - .env
+    ports:
+      - "${POSTGRES_PORT}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql
+      - ./initdb:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  postgrest:
+    image: postgrest/postgrest:${POSTGREST_VERSION}
+    restart: unless-stopped
+    environment:
+      PGRST_DB_URI: "postgres://authenticator:${POSTGREST_AUTHENTICATOR_PASSWORD}@db:5432/${POSTGRES_DB}"
+      PGRST_DB_SCHEMAS: ${PGRST_DB_SCHEMAS}
+      PGRST_DB_ANON_ROLE: anon
+      PGRST_JWT_SECRET: ${PGRST_JWT_SECRET}
+      PGRST_OPENAPI_SERVER_PROXY_URI: "http://localhost:${POSTGREST_PORT}"
+    ports:
+      - "${POSTGREST_PORT}:3000"
+    depends_on:
+      db:
+        condition: service_healthy
+
+  swagger:
+    image: swaggerapi/swagger-ui:${SWAGGER_VERSION}
+    restart: unless-stopped
+    environment:
+      API_URL: "http://localhost:${POSTGREST_PORT}/"
+    ports:
+      - "${SWAGGER_PORT}:8080"
+    depends_on:
+      - postgrest
+
+volumes:
+  postgres_data:
